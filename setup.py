@@ -87,15 +87,20 @@ def optimize_sqlite_session(session_path):
     return repaired
 
 def migrate_all_sessions_to_wal(sessions_dir):
-    """Aktifkan WAL mode dan periksa/perbaiki skema sesi seluruh file .session yang ada di folder sessions/"""
+    """Aktifkan WAL mode dan periksa/perbaiki skema sesi seluruh file .session di background tanpa memblokir startup"""
     if not os.path.exists(sessions_dir):
         return
     count = 0
+    skipped = 0
     repaired_count = 0
     for root, _, files in os.walk(sessions_dir):
         for f in files:
             if f.endswith(".session"):
                 fpath = os.path.join(root, f)
+                # Lewati file yang sudah aktif WAL mode-nya agar startup/restart ringan
+                if os.path.exists(fpath + "-wal"):
+                    skipped += 1
+                    continue
                 try:
                     was_repaired = optimize_sqlite_session(fpath)
                     if was_repaired:
@@ -105,8 +110,8 @@ def migrate_all_sessions_to_wal(sessions_dir):
                     pass
     if repaired_count > 0:
         print(f"[✔] Auto-repaired {repaired_count} legacy session schemas to standard 5-column Telethon format.")
-    if count > 0:
-        print(f"[✔] SQLite WAL mode activated for {count} session databases.")
+    if count > 0 or skipped > 0:
+        print(f"[✔] SQLite WAL check selesai ({count} dimigrasi, {skipped} sudah WAL).")
 
 # Global list to track all spawned subprocesses for clean shutdown
 ALL_PROCESSES = []
@@ -323,7 +328,13 @@ class BotManager:
                     if tid not in self.spawning_tenants:
                         threading.Thread(target=self.spawn_bot, args=(t,), daemon=True).start()
                 elif p.poll() is not None:
-                    # Proses bot mati/crash (misal token expired). Terapkan cooldown 3 menit
+                    # Jika exit code 42 (token bot expired/invalid), hentikan retry otomatis sampai admin update token
+                    if p.returncode == 42:
+                        if self.retry_cooldown.get(tid) != float('inf'):
+                            self.retry_cooldown[tid] = float('inf')
+                            print(f"[!] Tenant {tid} bot token expired/invalid. Auto-retry dijeda sampai token diperbarui di Admin Panel.")
+                        continue
+                    # Proses bot mati/crash sementara. Terapkan cooldown 3 menit
                     now = time.time()
                     next_retry = self.retry_cooldown.get(tid, 0)
                     if now >= next_retry and tid not in self.spawning_tenants:
@@ -392,8 +403,15 @@ def main():
     
     python_exe = venv_python if venv_python else sys.executable
 
-    # Migrasi seluruh SQLite Telethon Session ke WAL mode
-    migrate_all_sessions_to_wal(os.path.join(scripts_dir, "sessions"))
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+
+    # Migrasi SQLite Telethon Session ke WAL mode di background agar tidak memblokir startup
+    threading.Thread(
+        target=migrate_all_sessions_to_wal,
+        args=(os.path.join(scripts_dir, "sessions"),),
+        daemon=True
+    ).start()
 
     # Jalankan Python API
     python_api_cmd = [python_exe, "-u", os.path.join(scripts_dir, "api.py")]

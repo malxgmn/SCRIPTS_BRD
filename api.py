@@ -244,7 +244,8 @@ async def init_bot(config_data):
             bot_session_path, 
             config['api_id'], 
             config['api_hash'],
-            connection=connection.ConnectionTcpIntermediate
+            connection=connection.ConnectionTcpIntermediate,
+            receive_updates=False
         )
         for attempt in range(5):
             try:

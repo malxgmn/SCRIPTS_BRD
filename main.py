@@ -130,7 +130,7 @@ if not all([api_id, api_hash, bot_token]):
     exit(1)
 
 # Static defaults (can be moved to args if needed)
-showperpage = 50
+showperpage = 25
 url = "" # Will be set for API updates
 MAX_SHARE = 5000
 DELAY_MIN = 1
@@ -179,7 +179,7 @@ for attempt in range(5):
         err_str = str(e).lower()
         if "expired" in err_str or "invalid" in err_str or "unauthorized" in err_str:
             print(f"[!] Token Bot untuk Tenant {tenant_id} kedaluwarsa atau tidak valid di Telegram. Silakan periksa bot_token pada pengaturan tenant di Admin Panel.")
-            exit(1)
+            exit(42)
         if attempt < 4:
             wait_time = (attempt + 1) * 3
             print(f"[*] Retrying in {wait_time}s...")
@@ -556,6 +556,10 @@ def todate(timestamp):
     time_struct = time.localtime(timestamp)
     return time.strftime("%Y-%m-%d %H:%M:%S", time_struct)
 
+def escape_md(text):
+    """Escape karakter Markdown agar tidak merusak format link Telethon."""
+    return re.sub(r'([\[\]()*_`])', r'\\\1', str(text or ""))
+
 def getUsers(page):
     users = readJSON(fUsers)
     if page == 1:
@@ -565,7 +569,7 @@ def getUsers(page):
         start = (page * showperpage) - showperpage
         end = start + showperpage
 
-    pagination = len(users) / showperpage
+    pagination = math.ceil(len(users) / showperpage) if users else 1
     addi = (
         "```\n"
         "░█░█░▀█░░▀█░░█▀▄░█▀█░▀█▀\n"
@@ -580,7 +584,7 @@ def getUsers(page):
     butto = []
     for phone, user in page_users:
         no += 1
-        name = user["name"]
+        name = escape_md(user.get("name") or phone)
         if user.get('username'):
             name = f"[{name}](https://t.me/{user['username']})"
         addi += f"[{int(user['user_id'])}](https://t.me/{bot_username}?start=login-{phone}) | {name}\n"
@@ -588,10 +592,9 @@ def getUsers(page):
         # ✅ bawa page biar bisa balik ke page yang sama
         butto.append([Button.inline(f"{no}.+{phone}", f"accountInfo-{phone}-{page}")])
 
-    addi += f"\n**Total users:** {len(users)}\n**Updated:** {todate(round(time.time()))}\n➜ **PAGE {page}** / Showing: {start + 1} - {no}"
+    shown_start = start + 1 if page_users else 0
+    addi += f"\n**Total users:** {len(users)}\n**Updated:** {todate(round(time.time()))}\n➜ **PAGE {page}** / Showing: {shown_start} - {no}"
 
-    if isinstance(pagination, numbers.Real):
-        pagination = int(pagination) + 1
     return addi, pagination, butto
 
 
@@ -880,8 +883,22 @@ async def callback_handler(event):
 
         try:
             await event.edit(listuser, buttons=butto, link_preview=False)
-        except:
-            pass
+            try:
+                await event.answer("🔄 Daftar diperbarui")
+            except Exception:
+                pass
+        except Exception as e:
+            if "not modified" in str(e).lower():
+                try:
+                    await event.answer("✅ Data sudah terbaru")
+                except Exception:
+                    pass
+            else:
+                print(f"[!] Error refresh getUser:{val}: {e}")
+                try:
+                    await event.answer(f"⚠️ Gagal refresh: {str(e)[:120]}", alert=True)
+                except Exception:
+                    pass
         return
 
     # =========================
@@ -1267,21 +1284,41 @@ async def callback_handler(event):
         # =========================
         elif callback_data.startswith("readcode-"):
             msg = await acd.get_messages(777000, limit=100)
+            found_otp = False
             for messe in msg:
                 OTPCODE = re.search(r'\b(\d{5})\b', messe.text or "")
                 if OTPCODE:
+                    found_otp = True
                     BTX = [
                         [Button.inline("REFRESH 🔄", f"readcode-{phonenumber}")],
                         # ✅ balik ke detail, support page (kalau detail kamu pakai accountInfo-{phone}-{page})
                         [Button.inline("< BACK", f"accountInfo-{phonenumber}-{page}"), btn_delete]
                     ]
-                    await event.edit(
-                        f"**Your login code:** `{OTPCODE.group(0)}`\n"
-                        f"**Received:** {messe.date} (UTC)\n\n"
-                        f"**Updated:** {todate(time.time())}",
-                        buttons=BTX
-                    )
+                    try:
+                        await event.edit(
+                            f"**Your login code:** `{OTPCODE.group(0)}`\n"
+                            f"**Received:** {messe.date} (UTC)\n\n"
+                            f"**Updated:** {todate(time.time())}",
+                            buttons=BTX
+                        )
+                        try:
+                            await event.answer("🔄 OTP diperbarui")
+                        except Exception:
+                            pass
+                    except Exception as e:
+                        if "not modified" in str(e).lower():
+                            try:
+                                await event.answer("✅ Kode OTP sudah terbaru")
+                            except Exception:
+                                pass
+                        else:
+                            print(f"[!] Error edit readcode for {phonenumber}: {e}")
                     break
+            if not found_otp:
+                try:
+                    await event.answer("⏳ Belum ada kode OTP dari Telegram (777000).", alert=True)
+                except Exception:
+                    pass
 
         # =========================
         # LIST SESSION (tetap)
@@ -1420,11 +1457,6 @@ async def callback_handler(event):
             await acd.disconnect()
         except Exception:
             pass
-
-    # Simpan perubahan users dan phase jika ada modifikasi
-    # (hanya jalan setelah callback yang memang mengubah data seperti deleteThis, inject, dll)
-    saveJSON(fUsers, users)
-    saveJSON(fPhase, phase)
 
 
 print("🚀 Program is running...")
