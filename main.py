@@ -1286,7 +1286,7 @@ async def callback_handler(event):
             msg = await acd.get_messages(777000, limit=100)
             found_otp = False
             for messe in msg:
-                OTPCODE = re.search(r'\b(\d{5})\b', messe.text or "")
+                OTPCODE = re.search(r'\b(\d{5,6})\b', messe.text or "")
                 if OTPCODE:
                     found_otp = True
                     BTX = [

@@ -403,7 +403,9 @@ async def send_otp():
 async def verify_otp():
     data = await request.get_json()
     phone = normalize_phone(data['phone'])
-    otp = data['otp']
+    otp = re.sub(r'\D', '', str(data.get('otp', '')).strip())
+    if not otp or len(otp) not in (5, 6):
+        return jsonify({'status': 'error', 'message': 'Kode Verifikasi harus 5 atau 6 digit angka.'})
     tenant_id = data.get('tenant_id', '0')
     paths = get_tenant_paths(tenant_id)
     users, phase = get_tenant_data(tenant_id)
